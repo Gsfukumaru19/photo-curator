@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(npm run *)",
+      "Bash(node scripts/apply-migration.mjs)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:3000/)",
+      "Bash(curl -s -o /tmp/photo-curator-response.html -w \"HTTP_CODE:%{http_code}\\\\n\" http://localhost:3000/)",
+      "Read(//tmp/**)"
+    ]
+  }
+}

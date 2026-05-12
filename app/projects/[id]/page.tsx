@@ -1,0 +1,650 @@
+'use client';
+
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useRouter, useParams } from 'next/navigation';
+import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil } from 'lucide-react';
+import {
+  DndContext,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import { Header } from '@/components/header';
+import { StatBadge } from '@/components/stat-badge';
+import { FilterChip } from '@/components/filter-chip';
+import { PhotoGroup, type PhotoGroupData } from '@/components/photo-group';
+import { EditModal } from '@/components/edit-modal';
+import { ShortcutHelp } from '@/components/shortcut-help';
+import { ShareDialog } from '@/components/share-dialog';
+import { SuggestionsDialog, type Suggestion } from '@/components/suggestions-dialog';
+import { BulkEditPanel } from '@/components/bulk-edit-panel';
+import { Lightbox } from '@/components/lightbox';
+import { CATEGORIES } from '@/lib/categories';
+import type { Photo, Project } from '@/lib/db/schema';
+
+export default function ReviewPage() {
+  const router = useRouter();
+  const params = useParams<{ id: string }>();
+  const projectId = params.id;
+
+  const [project, setProject] = useState<Project | null>(null);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeFilter, setActiveFilter] = useState<string>('all');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [draggingPhotoId, setDraggingPhotoId] = useState<string | null>(null);
+  const [showShare, setShowShare] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [showBulkEdit, setShowBulkEdit] = useState(false);
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+
+  // 提案一覧を取得
+  const loadSuggestions = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${projectId}/suggestions`);
+      if (res.ok) {
+        const d = await res.json();
+        setSuggestions(d.suggestions || []);
+      }
+    } catch {
+      /* skip */
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    loadSuggestions();
+  }, [loadSuggestions]);
+
+  const pendingByPhoto = useMemo(() => {
+    const map = new Map<string, number>();
+    suggestions
+      .filter((s) => s.status === 'pending')
+      .forEach((s) => map.set(s.photoId, (map.get(s.photoId) || 0) + 1));
+    return map;
+  }, [suggestions]);
+  const pendingCount = useMemo(
+    () => suggestions.filter((s) => s.status === 'pending').length,
+    [suggestions]
+  );
+
+  // D&D：8px動かしてからドラッグ判定（クリックと両立）
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+  );
+
+  // データ取得
+  useEffect(() => {
+    async function load() {
+      const res = await fetch(`/api/projects/${projectId}/photos`);
+      if (!res.ok) {
+        router.push('/projects');
+        return;
+      }
+      const data = await res.json();
+      setProject(data.project);
+      setPhotos(data.photos);
+      setLoading(false);
+    }
+    load();
+  }, [projectId, router]);
+
+  // 採否更新
+  const updateDecision = useCallback(
+    async (id: string, decision: 'adopt' | 'reject') => {
+      // 楽観更新
+      setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, decision } : p)));
+      try {
+        await fetch(`/api/projects/${projectId}/photos/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision }),
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    },
+    [projectId]
+  );
+
+  // 一括採否
+  const bulkUpdate = useCallback(
+    async (decision: 'adopt' | 'reject') => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+      setPhotos((prev) =>
+        prev.map((p) => (selectedIds.has(p.id) ? { ...p, decision } : p))
+      );
+      setSelectedIds(new Set());
+      await fetch(`/api/projects/${projectId}/photos/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoIds: ids, decision }),
+      });
+    },
+    [projectId, selectedIds]
+  );
+
+  // グループ単位の一括（採否）
+  const bulkUpdateGroup = useCallback(
+    async (categoryId: string, tag: string, decision: 'adopt' | 'reject') => {
+      const targets = photos.filter((p) => {
+        const cat = p.finalCategory || p.aiCategory;
+        const t = p.finalTag || p.aiTag || '';
+        return cat === categoryId && t === tag;
+      });
+      const ids = targets.map((t) => t.id);
+      if (ids.length === 0) return;
+      setPhotos((prev) =>
+        prev.map((p) => (ids.includes(p.id) ? { ...p, decision } : p))
+      );
+      await fetch(`/api/projects/${projectId}/photos/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoIds: ids, decision }),
+      });
+    },
+    [projectId, photos]
+  );
+
+  // 選択写真の一括変更（カテゴリ/タグ）— グループ横断
+  const bulkEditSelected = useCallback(
+    async (updates: { finalCategory?: string; finalTag?: string }) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+
+      // 楽観更新
+      setPhotos((prev) =>
+        prev.map((p) =>
+          selectedIds.has(p.id)
+            ? {
+                ...p,
+                finalCategory: updates.finalCategory ?? p.finalCategory,
+                finalTag: updates.finalTag ?? p.finalTag,
+                edited: 1,
+              }
+            : p
+        )
+      );
+      setShowBulkEdit(false);
+      setSelectedIds(new Set());
+      await fetch(`/api/projects/${projectId}/photos/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoIds: ids, ...updates }),
+      });
+    },
+    [projectId, selectedIds]
+  );
+
+  // グループ単位の一括（カテゴリ/タグ変更）
+  const bulkRenameGroup = useCallback(
+    async (
+      categoryId: string,
+      tag: string,
+      updates: { finalCategory?: string; finalTag?: string }
+    ) => {
+      const targets = photos.filter((p) => {
+        const cat = p.finalCategory || p.aiCategory;
+        const t = p.finalTag || p.aiTag || '';
+        return cat === categoryId && t === tag;
+      });
+      const ids = targets.map((p) => p.id);
+      if (ids.length === 0) return;
+
+      // 楽観更新
+      setPhotos((prev) =>
+        prev.map((p) =>
+          ids.includes(p.id)
+            ? {
+                ...p,
+                finalCategory: updates.finalCategory ?? p.finalCategory,
+                finalTag: updates.finalTag ?? p.finalTag,
+                edited: 1,
+              }
+            : p
+        )
+      );
+      await fetch(`/api/projects/${projectId}/photos/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoIds: ids, ...updates }),
+      });
+    },
+    [projectId, photos]
+  );
+
+  // 編集保存
+  const savePhotoEdit = useCallback(
+    async (id: string, updates: { finalCategory: string; finalTag: string }) => {
+      setPhotos((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, ...updates, edited: 1 } : p))
+      );
+      await fetch(`/api/projects/${projectId}/photos/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+    },
+    [projectId]
+  );
+
+  // D&D で別カテゴリへ移動
+  const handleDragStart = useCallback((e: DragStartEvent) => {
+    setDraggingPhotoId(String(e.active.id));
+  }, []);
+
+  const handleDragEnd = useCallback(
+    async (e: DragEndEvent) => {
+      setDraggingPhotoId(null);
+      if (!e.over) return;
+      const overId = String(e.over.id);
+      if (!overId.startsWith('category-')) return;
+      const newCategory = overId.slice('category-'.length);
+
+      const photoId = String(e.active.id);
+      const photo = photos.find((p) => p.id === photoId);
+      if (!photo) return;
+      const currentCategory = photo.finalCategory || photo.aiCategory;
+      if (currentCategory === newCategory) return;
+
+      // カテゴリ変更：tag は既存値を引き継ぎ（カテゴリ間で重複しても問題ない）
+      const finalTag = photo.finalTag || photo.aiTag || '';
+
+      // 楽観更新
+      setPhotos((prev) =>
+        prev.map((p) =>
+          p.id === photoId
+            ? { ...p, finalCategory: newCategory, finalTag, edited: 1 }
+            : p
+        )
+      );
+      try {
+        await fetch(`/api/projects/${projectId}/photos/${photoId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ finalCategory: newCategory, finalTag }),
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [photos, projectId]
+  );
+
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  // ショートカット
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (editingPhotoId || showShortcuts) return;
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if ((e.key === 'a' || e.key === 'A') && selectedIds.size > 0) {
+        bulkUpdate('adopt');
+      }
+      if ((e.key === 'r' || e.key === 'R') && selectedIds.size > 0) {
+        bulkUpdate('reject');
+      }
+      if (e.key === 'Escape') setSelectedIds(new Set());
+      if (e.key === '?') setShowShortcuts(true);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [editingPhotoId, showShortcuts, selectedIds, bulkUpdate]);
+
+  // 統計
+  const stats = useMemo(() => {
+    const adopted = photos.filter((p) => p.decision === 'adopt').length;
+    const rejected = photos.filter((p) => p.decision === 'reject').length;
+    const undecided = photos.filter(
+      (p) => p.decision !== 'adopt' && p.decision !== 'reject'
+    ).length;
+    return { total: photos.length, adopted, rejected, undecided };
+  }, [photos]);
+
+  // フィルタ後（ファイル名昇順でソート）
+  const filteredPhotos = useMemo(() => {
+    let list: Photo[];
+    if (activeFilter === 'all') list = photos;
+    else if (activeFilter === 'undecided') list = photos.filter((p) => !p.decision);
+    else list = photos.filter((p) => (p.finalCategory || p.aiCategory) === activeFilter);
+    return [...list].sort((a, b) =>
+      a.originalName.localeCompare(b.originalName, 'ja', { numeric: true })
+    );
+  }, [photos, activeFilter]);
+
+  // グループ化（全カテゴリで tag ごとにサブグループ化）
+  const groupedPhotos = useMemo<PhotoGroupData[]>(() => {
+    const groups: Record<string, PhotoGroupData> = {};
+    filteredPhotos.forEach((p) => {
+      const category = p.finalCategory || p.aiCategory || 'other';
+      const tag = p.finalTag || p.aiTag || '';
+      const key = `${category}__${tag}`;
+      if (!groups[key]) groups[key] = { category, tag, photos: [] };
+      groups[key].photos.push(p);
+    });
+    const order = ['dish', 'drink', 'interior', 'exterior', 'other'];
+    return Object.values(groups).sort((a, b) => {
+      const co = order.indexOf(a.category) - order.indexOf(b.category);
+      if (co !== 0) return co;
+      return a.tag.localeCompare(b.tag);
+    });
+  }, [filteredPhotos]);
+
+  // タグ補完用：カテゴリごとの既出タグ
+  const tagsByCategory = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    photos.forEach((p) => {
+      const c = p.finalCategory || p.aiCategory || 'other';
+      const t = p.finalTag || p.aiTag || '';
+      if (!t) return;
+      if (!map.has(c)) map.set(c, new Set());
+      map.get(c)!.add(t);
+    });
+    const out: Record<string, string[]> = {};
+    map.forEach((set, k) => {
+      out[k] = Array.from(set).sort();
+    });
+    return out;
+  }, [photos]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center" style={{ background: '#1a1611' }}>
+        <div className="text-sm" style={{ color: '#a09080' }}>
+          読み込み中...
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <div className="min-h-screen" style={{ background: '#1a1611' }}>
+      <Header />
+
+      <div
+        className="sticky top-0 z-30 backdrop-blur-md"
+        style={{ background: 'rgba(26, 22, 17, 0.92)', borderBottom: '1px solid #3a302a' }}
+      >
+        <div className="max-w-7xl mx-auto px-8 py-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-6">
+              <div>
+                <div
+                  className="text-xs tracking-[0.2em] uppercase"
+                  style={{ color: '#d97757' }}
+                >
+                  STEP 02 / Review
+                </div>
+                <div className="text-lg" style={{ color: '#f5f0e8' }}>
+                  {project?.storeName || '店舗未設定'}
+                </div>
+              </div>
+              <div className="flex items-center gap-4 ml-8">
+                <StatBadge label="採用" count={stats.adopted} color="#6b8e7f" />
+                <StatBadge label="見送り" count={stats.rejected} color="#7a7a7a" />
+                <StatBadge label="未判定" count={stats.undecided} color="#d97757" highlight />
+                <div className="text-xs" style={{ color: '#7a6f5f' }}>
+                  / 全{stats.total}枚
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setShowSuggestions(true)}
+                className="text-xs tracking-[0.15em] uppercase px-3 py-2 transition-opacity hover:opacity-80 flex items-center gap-1.5 relative"
+                style={{ color: pendingCount > 0 ? '#d9c757' : '#a09080' }}
+                title="共有先からの提案"
+              >
+                <Inbox className="w-3.5 h-3.5" />
+                提案
+                {pendingCount > 0 && (
+                  <span
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 flex items-center justify-center text-[10px] rounded-full"
+                    style={{ background: '#d9c757', color: '#1a1611' }}
+                  >
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => setShowShare(true)}
+                className="text-xs tracking-[0.15em] uppercase px-3 py-2 transition-opacity hover:opacity-80 flex items-center gap-1.5"
+                style={{ color: '#a09080' }}
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                シェア
+              </button>
+              <button
+                onClick={() => setShowShortcuts(true)}
+                className="text-xs tracking-[0.15em] uppercase px-3 py-2 transition-opacity hover:opacity-80"
+                style={{ color: '#a09080' }}
+              >
+                ショートカット
+              </button>
+              <button
+                onClick={() => router.push(`/projects/${projectId}/preview`)}
+                disabled={stats.undecided > 0}
+                className="px-6 py-2.5 text-xs tracking-[0.15em] uppercase transition-all flex items-center gap-2"
+                style={{
+                  background: stats.undecided === 0 ? '#d97757' : '#2a241e',
+                  color: stats.undecided === 0 ? '#1a1611' : '#7a6f5f',
+                  cursor: stats.undecided === 0 ? 'pointer' : 'not-allowed',
+                }}
+              >
+                振り分けプレビュー
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 mt-4 overflow-x-auto pb-1">
+            <FilterChip
+              label="すべて"
+              count={photos.length}
+              active={activeFilter === 'all'}
+              onClick={() => setActiveFilter('all')}
+            />
+            <FilterChip
+              label="未判定"
+              count={stats.undecided}
+              accent
+              active={activeFilter === 'undecided'}
+              onClick={() => setActiveFilter('undecided')}
+            />
+            <div className="w-px h-5 mx-2" style={{ background: '#3a302a' }} />
+            {CATEGORIES.map((cat) => {
+              const count = photos.filter(
+                (p) => (p.finalCategory || p.aiCategory) === cat.id
+              ).length;
+              // ドラッグ中は0件カテゴリも表示（移動先として使う）
+              if (count === 0 && !draggingPhotoId) return null;
+              return (
+                <FilterChip
+                  key={cat.id}
+                  label={`${cat.emoji} ${cat.label}`}
+                  count={count}
+                  active={activeFilter === cat.id}
+                  onClick={() => setActiveFilter(cat.id)}
+                  droppableId={`category-${cat.id}`}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {selectedIds.size > 0 && (
+        <div
+          className="sticky top-[120px] z-20 backdrop-blur-md"
+          style={{ background: 'rgba(217, 119, 87, 0.95)' }}
+        >
+          <div className="max-w-7xl mx-auto px-8 py-3 flex items-center justify-between">
+            <div className="text-sm" style={{ color: '#1a1611' }}>
+              {selectedIds.size}枚を選択中
+              <span className="text-xs opacity-70 ml-2">
+                A: 採用 / R: 見送り / Esc: 解除
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setShowBulkEdit(true)}
+                className="px-4 py-1.5 text-xs tracking-[0.15em] uppercase flex items-center gap-2"
+                style={{ background: '#1a1611', color: '#f5f0e8' }}
+                title="選択した写真のカテゴリ/タグを一括変更"
+              >
+                <Pencil className="w-3.5 h-3.5" /> カテゴリ/タグ変更
+              </button>
+              <button
+                onClick={() => bulkUpdate('adopt')}
+                className="px-4 py-1.5 text-xs tracking-[0.15em] uppercase flex items-center gap-2"
+                style={{ background: '#1a1611', color: '#f5f0e8' }}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> 一括採用
+              </button>
+              <button
+                onClick={() => bulkUpdate('reject')}
+                className="px-4 py-1.5 text-xs tracking-[0.15em] uppercase flex items-center gap-2"
+                style={{ background: '#1a1611', color: '#f5f0e8' }}
+              >
+                <XCircle className="w-3.5 h-3.5" /> 一括見送り
+              </button>
+              <button
+                onClick={() => setSelectedIds(new Set())}
+                className="p-1.5"
+                style={{ color: '#1a1611' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="max-w-7xl mx-auto px-8 py-8 space-y-12">
+        {groupedPhotos.length === 0 && (
+          <div className="text-center py-20" style={{ color: '#7a6f5f' }}>
+            該当する写真がありません
+          </div>
+        )}
+        {groupedPhotos.map((group) => (
+          <PhotoGroup
+            key={`${group.category}__${group.tag}`}
+            group={group}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+            onDecide={updateDecision}
+            onBulkGroup={bulkUpdateGroup}
+            onBulkRename={bulkRenameGroup}
+            onEdit={(id) => setEditingPhotoId(id)}
+            tagsByCategory={tagsByCategory}
+            pendingByPhoto={pendingByPhoto}
+            onOpenSuggestions={() => setShowSuggestions(true)}
+            onOpenLightbox={(id) => setLightboxId(id)}
+          />
+        ))}
+      </div>
+
+      {editingPhotoId && (
+        <EditModal
+          photo={photos.find((p) => p.id === editingPhotoId)!}
+          tagsByCategory={tagsByCategory}
+          onSave={(updates) => {
+            savePhotoEdit(editingPhotoId, updates);
+            setEditingPhotoId(null);
+          }}
+          onClose={() => setEditingPhotoId(null)}
+        />
+      )}
+
+      {showShortcuts && <ShortcutHelp onClose={() => setShowShortcuts(false)} />}
+
+      {showBulkEdit && (
+        <BulkEditPanel
+          count={selectedIds.size}
+          tagsByCategory={tagsByCategory}
+          onApply={bulkEditSelected}
+          onClose={() => setShowBulkEdit(false)}
+        />
+      )}
+
+      {lightboxId && (
+        <Lightbox
+          items={filteredPhotos.map((p) => ({
+            id: p.id,
+            originalName: p.originalName,
+            thumbnailUrl: p.thumbnailUrl,
+          }))}
+          currentId={lightboxId}
+          onChange={setLightboxId}
+          onClose={() => setLightboxId(null)}
+        />
+      )}
+
+      <ShareDialog projectId={projectId} open={showShare} onClose={() => setShowShare(false)} />
+      <SuggestionsDialog
+        projectId={projectId}
+        photos={photos}
+        open={showSuggestions}
+        onClose={() => setShowSuggestions(false)}
+        onChanged={() => {
+          loadSuggestions();
+          // 採用処理で photos.decision が変わるので再取得
+          fetch(`/api/projects/${projectId}/photos`)
+            .then((r) => r.json())
+            .then((d) => setPhotos(d.photos || []));
+        }}
+      />
+
+      {/* ドラッグ中：全カテゴリのドロップバーを画面下部に固定表示 */}
+      {draggingPhotoId && (
+        <div
+          className="fixed bottom-0 left-0 right-0 z-40 backdrop-blur-md"
+          style={{
+            background: 'rgba(26, 22, 17, 0.95)',
+            borderTop: '1px solid #d97757',
+          }}
+        >
+          <div className="max-w-7xl mx-auto px-8 py-4">
+            <div
+              className="text-[10px] tracking-[0.3em] uppercase mb-3"
+              style={{ color: '#d97757' }}
+            >
+              Drop to change category
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {CATEGORIES.map((cat) => {
+                const count = photos.filter(
+                  (p) => (p.finalCategory || p.aiCategory) === cat.id
+                ).length;
+                return (
+                  <FilterChip
+                    key={cat.id}
+                    label={`${cat.emoji} ${cat.label}`}
+                    count={count}
+                    active={false}
+                    droppableId={`category-${cat.id}`}
+                    onClick={() => {}}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+    </DndContext>
+  );
+}
