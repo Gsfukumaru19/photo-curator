@@ -5,11 +5,12 @@ import { db } from '@/lib/db';
 import { projects, photos } from '@/lib/db/schema';
 import {
   createDriveClient,
-  downloadImageAsBase64,
+  downloadResizedJpeg,
   withRetry,
 } from '@/lib/drive/client';
 import { analyzeImage, analyzeImagesInParallel } from '@/lib/ai/analyze';
 import { canonicalizeDishName } from '@/lib/utils/normalize';
+import { uploadPhotoThumbnail } from '@/lib/storage/blob';
 
 /**
  * AI分析を実行する。
@@ -64,14 +65,28 @@ export async function POST(
       const seenTagsByCategory: Record<string, string[]> = {};
 
       try {
-        const results = await analyzeImagesInParallel(
+        type Outcome = {
+          analysis: Awaited<ReturnType<typeof analyzeImage>>;
+          thumbnailUrl: string;
+        };
+        const results = await analyzeImagesInParallel<typeof targetPhotos[number], Outcome>(
           targetPhotos,
           async (photo) => {
-            // 画像をDLしてClaudeに渡す
-            const { data, mimeType } = await withRetry(() =>
-              downloadImageAsBase64(drive, photo.driveFileId)
+            // Drive から 1024px JPEG にして1度だけダウンロード
+            const { buffer, mimeType } = await withRetry(() =>
+              downloadResizedJpeg(drive, photo.driveFileId)
             );
-            return analyzeImage(data, mimeType, project.storeName, project.menuContext);
+            // Claude Vision と Blob 保存を並列実行（同じバッファを使い回す）
+            const [analysis, thumbnailUrl] = await Promise.all([
+              analyzeImage(
+                buffer.toString('base64'),
+                mimeType,
+                project.storeName,
+                project.menuContext
+              ),
+              uploadPhotoThumbnail(project.id, photo.id, buffer),
+            ]);
+            return { analysis, thumbnailUrl };
           },
           5,
           (done, total) => {
@@ -100,27 +115,31 @@ export async function POST(
             continue;
           }
 
+          const { analysis, thumbnailUrl } = r;
+
           // tag を正規化（同案件内・同カテゴリ内で類似名を寄せる）
-          let canonicalTag = r.tag;
-          if (r.tag) {
-            const seen = seenTagsByCategory[r.category] || [];
-            canonicalTag = canonicalizeDishName(r.tag, seen);
+          let canonicalTag = analysis.tag;
+          if (analysis.tag) {
+            const seen = seenTagsByCategory[analysis.category] || [];
+            canonicalTag = canonicalizeDishName(analysis.tag, seen);
             if (!seen.includes(canonicalTag)) {
               seen.push(canonicalTag);
-              seenTagsByCategory[r.category] = seen;
+              seenTagsByCategory[analysis.category] = seen;
             }
           }
 
           await db
             .update(photos)
             .set({
-              aiCategory: r.category,
+              aiCategory: analysis.category,
               aiTag: canonicalTag,
-              aiConfidence: r.confidence,
-              aiReasoning: r.reasoning,
+              aiConfidence: analysis.confidence,
+              aiReasoning: analysis.reasoning,
               // 編集前なので final も同じ値で初期化
-              finalCategory: r.category,
+              finalCategory: analysis.category,
               finalTag: canonicalTag,
+              // Drive のサムネイルURLは短期失効するため Blob URL で上書きする
+              thumbnailUrl,
               updatedAt: new Date(),
             })
             .where(eq(photos.id, photo.id));

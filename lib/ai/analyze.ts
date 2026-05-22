@@ -109,13 +109,13 @@ function parseAnalysisResponse(text: string): AnalysisResult {
  * 複数画像を並列で分析する（同時実行数を制限）。
  * Claude APIのレート制限とコスト管理のため、5並列に絞る。
  */
-export async function analyzeImagesInParallel<T>(
+export async function analyzeImagesInParallel<T, R = AnalysisResult>(
   items: T[],
-  fn: (item: T, index: number) => Promise<AnalysisResult>,
+  fn: (item: T, index: number) => Promise<R>,
   concurrency = 5,
   onProgress?: (done: number, total: number) => void
-): Promise<Array<AnalysisResult | { error: string }>> {
-  const results: Array<AnalysisResult | { error: string }> = new Array(items.length);
+): Promise<Array<R | { error: string }>> {
+  const results: Array<R | { error: string }> = new Array(items.length);
   let nextIndex = 0;
   let doneCount = 0;
 

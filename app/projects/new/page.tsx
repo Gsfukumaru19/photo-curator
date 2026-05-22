@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronLeft, FolderOpen, Sparkles } from 'lucide-react';
+import { ChevronLeft, FolderOpen, Sparkles, ImagePlus, X, Wand2 } from 'lucide-react';
 import { Header } from '@/components/header';
 
 export default function NewProjectPage() {
@@ -10,6 +10,10 @@ export default function NewProjectPage() {
   const [storeName, setStoreName] = useState('');
   const [folderUrl, setFolderUrl] = useState('');
   const [menuContext, setMenuContext] = useState('');
+  const [menuImages, setMenuImages] = useState<File[]>([]);
+  const [menuExtracting, setMenuExtracting] = useState(false);
+  const [menuExtractError, setMenuExtractError] = useState<string | null>(null);
+  const menuFileRef = useRef<HTMLInputElement>(null);
   const [checkInfo, setCheckInfo] = useState<{
     folderName: string;
     imageCount: number;
@@ -23,6 +27,46 @@ export default function NewProjectPage() {
     total: number;
     status: string;
   } | null>(null);
+
+  function addMenuFiles(files: FileList | null) {
+    if (!files) return;
+    const additions = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    setMenuImages((prev) => [...prev, ...additions].slice(0, 10));
+    setMenuExtractError(null);
+  }
+
+  function removeMenuFile(idx: number) {
+    setMenuImages((prev) => prev.filter((_, i) => i !== idx));
+  }
+
+  async function handleExtractMenu() {
+    if (menuImages.length === 0) return;
+    setMenuExtracting(true);
+    setMenuExtractError(null);
+    try {
+      const fd = new FormData();
+      menuImages.forEach((f) => fd.append('files', f));
+      const res = await fetch('/api/projects/extract-menu', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'メニュー抽出に失敗しました');
+      }
+      // 既存テキストがあれば追記、無ければそのまま。AI出力を編集できるよう textarea に流し込む
+      const extracted = String(data.menuText || '').trim();
+      if (!extracted) {
+        throw new Error('メニュー項目を抽出できませんでした');
+      }
+      setMenuContext((prev) => {
+        const base = prev.trim();
+        if (!base) return extracted;
+        return `${base}\n\n${extracted}`;
+      });
+    } catch (e: any) {
+      setMenuExtractError(e?.message || 'エラー');
+    } finally {
+      setMenuExtracting(false);
+    }
+  }
 
   async function handleCheck() {
     if (!folderUrl) return;
@@ -186,14 +230,101 @@ export default function NewProjectPage() {
               メニュー情報（任意・料理名の精度が大幅向上）
             </label>
             <p className="text-xs mb-3 leading-relaxed" style={{ color: '#7a6f5f' }}>
-              メニュー名のリストやURLを貼り付けてください。AIが画像とメニューを照合し、
-              実在する料理名で分類します。例：「マルゲリータ / カルボナーラ / ティラミス…」
+              メニュー名のリストを貼り付けるか、メニュー画像をアップロードしてください。
+              画像から「メニュー名 + 見た目の説明」を自動抽出し、AIが料理写真と照合します。
             </p>
+
+            {/* メニュー画像アップロード */}
+            <div
+              className="mb-3 p-4"
+              style={{ background: '#1a1611', border: '1px dashed #3a302a' }}
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="text-[10px] tracking-[0.2em] uppercase" style={{ color: '#a09080' }}>
+                  メニュー画像（最大10枚）
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => menuFileRef.current?.click()}
+                    className="text-[10px] tracking-[0.15em] uppercase px-3 py-1.5 flex items-center gap-1.5 transition-opacity hover:opacity-80"
+                    style={{ background: '#3a302a', color: '#a09080' }}
+                  >
+                    <ImagePlus className="w-3 h-3" />
+                    画像を追加
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExtractMenu}
+                    disabled={menuImages.length === 0 || menuExtracting}
+                    className="text-[10px] tracking-[0.15em] uppercase px-3 py-1.5 flex items-center gap-1.5 transition-opacity hover:opacity-80 disabled:opacity-40 disabled:cursor-not-allowed"
+                    style={{ background: '#d97757', color: '#1a1611' }}
+                  >
+                    <Wand2 className="w-3 h-3" />
+                    {menuExtracting ? '抽出中…' : 'AIで抽出'}
+                  </button>
+                </div>
+                <input
+                  ref={menuFileRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    addMenuFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+
+              {menuImages.length > 0 ? (
+                <div className="grid grid-cols-4 gap-2">
+                  {menuImages.map((f, i) => {
+                    const url = URL.createObjectURL(f);
+                    return (
+                      <div
+                        key={`${f.name}-${i}`}
+                        className="relative aspect-square overflow-hidden"
+                        style={{ background: '#2a241e', border: '1px solid #3a302a' }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={url}
+                          alt={f.name}
+                          className="w-full h-full object-cover"
+                          onLoad={() => URL.revokeObjectURL(url)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeMenuFile(i)}
+                          className="absolute top-1 right-1 w-5 h-5 flex items-center justify-center"
+                          style={{ background: 'rgba(26, 22, 17, 0.85)', color: '#f5f0e8' }}
+                          aria-label="削除"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[10px] text-center py-3" style={{ color: '#5a4f44' }}>
+                  メニュー画像が未選択
+                </div>
+              )}
+
+              {menuExtractError && (
+                <div className="text-[10px] mt-3 px-3 py-2" style={{ background: '#3d1a1a', color: '#d9a09a' }}>
+                  {menuExtractError}
+                </div>
+              )}
+            </div>
+
             <textarea
               value={menuContext}
               onChange={(e) => setMenuContext(e.target.value)}
-              placeholder="例：&#10;前菜 - 生ハムとメロン / 季節野菜のバーニャカウダ&#10;パスタ - カルボナーラ / 海老のトマトクリーム&#10;メイン - 牛フィレのグリル / 鴨胸肉のロースト&#10;ドルチェ - ティラミス / パンナコッタ"
-              rows={6}
+              placeholder="例：&#10;前菜 - 生ハムとメロン / 季節野菜のバーニャカウダ&#10;パスタ - カルボナーラ / 海老のトマトクリーム&#10;メイン - 牛フィレのグリル / 鴨胸肉のロースト&#10;ドルチェ - ティラミス / パンナコッタ&#10;&#10;または上で画像をアップロード → AIで抽出ボタンで自動入力"
+              rows={8}
               className="w-full bg-transparent border outline-none px-4 py-3 text-sm leading-relaxed resize-y"
               style={{
                 color: '#f5f0e8',

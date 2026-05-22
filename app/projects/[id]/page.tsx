@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil } from 'lucide-react';
+import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil, RefreshCw } from 'lucide-react';
 import {
   DndContext,
   PointerSensor,
@@ -42,6 +42,66 @@ export default function ReviewPage() {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const [rebuildProgress, setRebuildProgress] = useState<{
+    done: number;
+    total: number;
+    status: string;
+  } | null>(null);
+
+  const handleRebuildThumbnails = useCallback(async () => {
+    if (
+      !confirm(
+        '全写真のサムネイルをGoogle Driveから再取得します。\n枚数が多いと数分かかります。実行しますか？'
+      )
+    ) {
+      return;
+    }
+    setRebuildProgress({ done: 0, total: 0, status: 'started' });
+    try {
+      const res = await fetch(`/api/projects/${projectId}/rebuild-thumbnails`, {
+        method: 'POST',
+      });
+      if (!res.body) throw new Error('レスポンスが取得できません');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const ev of events) {
+          const line = ev.split('\n').find((l) => l.startsWith('data: '));
+          if (!line) continue;
+          try {
+            const data = JSON.parse(line.slice(6));
+            setRebuildProgress({
+              done: data.done ?? 0,
+              total: data.total ?? 0,
+              status: data.status,
+            });
+            if (data.status === 'error') {
+              throw new Error(data.error || '再生成でエラー');
+            }
+          } catch {
+            /* skip */
+          }
+        }
+      }
+      // 完了後に最新写真データを再取得
+      const reload = await fetch(`/api/projects/${projectId}/photos`);
+      if (reload.ok) {
+        const d = await reload.json();
+        setPhotos(d.photos);
+      }
+    } catch (e: any) {
+      alert(e?.message || 'サムネイル再生成に失敗しました');
+    } finally {
+      // 完了表示を一瞬見せてからクローズ
+      setTimeout(() => setRebuildProgress(null), 800);
+    }
+  }, [projectId]);
 
   // 提案一覧を取得
   const loadSuggestions = useCallback(async () => {
@@ -428,6 +488,15 @@ export default function ReviewPage() {
                 シェア
               </button>
               <button
+                onClick={handleRebuildThumbnails}
+                className="text-xs tracking-[0.15em] uppercase px-3 py-2 transition-opacity hover:opacity-80 flex items-center gap-1.5"
+                style={{ color: '#a09080' }}
+                title="サムネイルが表示されない時に押してください"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                画像再生成
+              </button>
+              <button
                 onClick={() => setShowShortcuts(true)}
                 className="text-xs tracking-[0.15em] uppercase px-3 py-2 transition-opacity hover:opacity-80"
                 style={{ color: '#a09080' }}
@@ -570,6 +639,49 @@ export default function ReviewPage() {
       )}
 
       {showShortcuts && <ShortcutHelp onClose={() => setShowShortcuts(false)} />}
+
+      {rebuildProgress && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: 'rgba(26, 22, 17, 0.95)' }}
+        >
+          <div className="max-w-md w-full px-8">
+            <div
+              className="text-xs tracking-[0.3em] uppercase mb-6 text-center"
+              style={{ color: '#d97757' }}
+            >
+              Rebuilding Thumbnails
+            </div>
+            <div
+              className="text-2xl font-light text-center mb-3"
+              style={{ color: '#f5f0e8' }}
+            >
+              サムネイルを再生成しています
+            </div>
+            <div className="text-xs text-center mb-8" style={{ color: '#a09080' }}>
+              {rebuildProgress.done} / {rebuildProgress.total} 枚
+            </div>
+            <div className="h-px mb-3" style={{ background: '#3a302a' }}>
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  background: '#d97757',
+                  width:
+                    rebuildProgress.total > 0
+                      ? `${Math.round((rebuildProgress.done / rebuildProgress.total) * 100)}%`
+                      : '0%',
+                }}
+              />
+            </div>
+            <div className="text-xs text-center" style={{ color: '#7a6f5f' }}>
+              {rebuildProgress.status === 'started' && '準備中...'}
+              {rebuildProgress.status === 'analyzing' && 'Driveから取得 → Blobに保存中'}
+              {rebuildProgress.status === 'completed' && '完了'}
+              {rebuildProgress.status === 'error' && 'エラーが発生しました'}
+            </div>
+          </div>
+        </div>
+      )}
 
       {showBulkEdit && (
         <BulkEditPanel

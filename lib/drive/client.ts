@@ -108,17 +108,14 @@ export async function getFolderInfo(
 }
 
 /**
- * 画像ファイルの実体をダウンロードしてBase64で返す。
- * Claude Vision API に渡すため。
- */
-/**
- * 画像ファイルの実体をダウンロード → リサイズ → Base64で返す。
+ * 画像ファイルの実体をダウンロード → リサイズ → JPEGバッファで返す。
  * Claude Vision API のコスト・速度のため 1024px に縮小し、JPEGに統一する。
+ * 返り値の buffer は Blob ストレージへのアップロードにも再利用する。
  */
-export async function downloadImageAsBase64(
+export async function downloadResizedJpeg(
   drive: drive_v3.Drive,
   fileId: string
-): Promise<{ data: string; mimeType: string }> {
+): Promise<{ buffer: Buffer; mimeType: 'image/jpeg' }> {
   const res = await drive.files.get(
     {
       fileId,
@@ -130,9 +127,8 @@ export async function downloadImageAsBase64(
 
   const buffer = Buffer.from(res.data as ArrayBuffer);
 
-  // sharpで1024pxにリサイズ + JPEG圧縮
   const resized = await sharp(buffer)
-    .rotate() // EXIF の向きを反映
+    .rotate()
     .resize(1024, 1024, {
       fit: 'inside',
       withoutEnlargement: true,
@@ -140,10 +136,18 @@ export async function downloadImageAsBase64(
     .jpeg({ quality: 85 })
     .toBuffer();
 
-  return {
-    data: resized.toString('base64'),
-    mimeType: 'image/jpeg',
-  };
+  return { buffer: resized, mimeType: 'image/jpeg' };
+}
+
+/**
+ * 画像ファイルの実体をダウンロードしてBase64で返す（後方互換用）。
+ */
+export async function downloadImageAsBase64(
+  drive: drive_v3.Drive,
+  fileId: string
+): Promise<{ data: string; mimeType: string }> {
+  const { buffer, mimeType } = await downloadResizedJpeg(drive, fileId);
+  return { data: buffer.toString('base64'), mimeType };
 }
 
 /**

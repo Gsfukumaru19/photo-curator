@@ -5,6 +5,7 @@ import { db } from '@/lib/db';
 import { projects, photos, actionLogs } from '@/lib/db/schema';
 import { createDriveClient } from '@/lib/drive/client';
 import { buildReorganizePlan, executeReorganize } from '@/lib/drive/reorganize';
+import { deleteProjectBlobs } from '@/lib/storage/blob';
 
 /**
  * Drive上で振り分けを実行する（仕様書 F-06）。
@@ -86,6 +87,17 @@ export async function POST(
       .update(projects)
       .set({ status: 'completed', completedAt: new Date() })
       .where(eq(projects.id, project.id));
+
+    // サムネイルBlobをクリーンアップ（失敗してもレスポンスは成功扱い）
+    try {
+      await deleteProjectBlobs(project.id);
+      await db
+        .update(photos)
+        .set({ thumbnailUrl: null })
+        .where(eq(photos.projectId, project.id));
+    } catch (cleanupErr) {
+      console.error('Blob cleanup after reorganize failed:', cleanupErr);
+    }
 
     return NextResponse.json({
       movedCount: result.movedCount,

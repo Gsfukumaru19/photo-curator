@@ -6,7 +6,15 @@
       "Bash(node scripts/apply-migration.mjs)",
       "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:3000/)",
       "Bash(curl -s -o /tmp/photo-curator-response.html -w \"HTTP_CODE:%{http_code}\\\\n\" http://localhost:3000/)",
-      "Read(//tmp/**)"
+      "Read(//tmp/**)",
+      "Bash(sed 's/=.*$/=***/')",
+      "Bash(npx tsc *)",
+      "Bash(npx next *)",
+      "Bash(npm rebuild *)",
+      "Bash(xattr -cr node_modules/@next/swc-darwin-arm64/)",
+      "Bash(codesign --remove-signature node_modules/@next/swc-darwin-arm64/next-swc.darwin-arm64.node)",
+      "Bash(codesign --sign - node_modules/@next/swc-darwin-arm64/next-swc.darwin-arm64.node)",
+      "Bash(git add *)"
     ]
   }
 }

@@ -3,6 +3,7 @@ import { eq, and } from 'drizzle-orm';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { projects } from '@/lib/db/schema';
+import { deleteProjectBlobs } from '@/lib/storage/blob';
 
 export async function GET(
   _req: NextRequest,
@@ -47,6 +48,13 @@ export async function DELETE(
 
   if (result.length === 0) {
     return NextResponse.json({ error: '案件が見つかりません' }, { status: 404 });
+  }
+
+  // 案件削除時にサムネイルBlobもクリーンアップ（失敗してもDB削除は確定済み）
+  try {
+    await deleteProjectBlobs(result[0].id);
+  } catch (cleanupErr) {
+    console.error('Blob cleanup on delete failed:', cleanupErr);
   }
 
   return NextResponse.json({ ok: true, deletedId: result[0].id });
