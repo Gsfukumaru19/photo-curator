@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil, RefreshCw } from 'lucide-react';
+import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil, RefreshCw, AlertCircle } from 'lucide-react';
 import {
   DndContext,
   PointerSensor,
@@ -21,6 +21,8 @@ import { ShareDialog } from '@/components/share-dialog';
 import { SuggestionsDialog, type Suggestion } from '@/components/suggestions-dialog';
 import { BulkEditPanel } from '@/components/bulk-edit-panel';
 import { Lightbox } from '@/components/lightbox';
+import { CostApprovalDialog } from '@/components/cost-approval-dialog';
+import { estimateRebuildThumbnailsCost, type CostEstimate } from '@/lib/utils/cost';
 import { CATEGORIES } from '@/lib/categories';
 import type { Photo, Project } from '@/lib/db/schema';
 
@@ -57,16 +59,26 @@ export default function ReviewPage() {
     total: number;
     status: string;
   } | null>(null);
+  const [rebuildError, setRebuildError] = useState<string | null>(null);
+  const [rebuildApproval, setRebuildApproval] = useState<{
+    open: boolean;
+    estimate: CostEstimate;
+  } | null>(null);
 
-  const handleRebuildThumbnails = useCallback(async () => {
-    if (
-      !confirm(
-        '全写真のサムネイルをGoogle Driveから再取得します。\n枚数が多いと数分かかります。実行しますか？'
-      )
-    ) {
-      return;
-    }
+  const handleRebuildThumbnails = useCallback(() => {
+    setRebuildError(null);
+    const count = photos.length;
+    setRebuildApproval({
+      open: true,
+      estimate: estimateRebuildThumbnailsCost(count),
+    });
+  }, [photos.length]);
+
+  const runRebuildThumbnails = useCallback(async () => {
+    setRebuildApproval(null);
+    setRebuildError(null);
     setRebuildProgress({ done: 0, total: 0, status: 'started' });
+    let errorMessage: string | null = null;
     try {
       const res = await fetch(`/api/projects/${projectId}/rebuild-thumbnails`, {
         method: 'POST',
@@ -92,7 +104,7 @@ export default function ReviewPage() {
               status: data.status,
             });
             if (data.status === 'error') {
-              throw new Error(data.error || '再生成でエラー');
+              errorMessage = data.error || 'サムネイル再生成でエラーが発生しました';
             }
           } catch {
             /* skip */
@@ -106,10 +118,11 @@ export default function ReviewPage() {
         setPhotos(d.photos);
       }
     } catch (e: any) {
-      alert(e?.message || 'サムネイル再生成に失敗しました');
+      errorMessage = e?.message || 'サムネイル再生成に失敗しました';
     } finally {
       // 完了表示を一瞬見せてからクローズ
       setTimeout(() => setRebuildProgress(null), 800);
+      if (errorMessage) setRebuildError(errorMessage);
     }
   }, [projectId]);
 
@@ -669,6 +682,44 @@ export default function ReviewPage() {
         </div>
       </div>
 
+      {(project?.status === 'error' || rebuildError) && (
+        <div
+          className="max-w-7xl mx-auto px-8 pt-4"
+        >
+          <div
+            className="p-4 flex items-start gap-3"
+            style={{ background: '#3d1a1a', border: '1px solid #d97757' }}
+          >
+            <AlertCircle className="w-5 h-5 mt-0.5 shrink-0" style={{ color: '#d97757' }} />
+            <div className="flex-1 min-w-0">
+              <div
+                className="text-xs tracking-[0.2em] uppercase mb-1"
+                style={{ color: '#d97757' }}
+              >
+                {project?.status === 'error' ? 'AI 分析エラー' : 'サムネイル再生成エラー'}
+              </div>
+              <div
+                className="text-xs font-mono whitespace-pre-wrap leading-relaxed"
+                style={{ color: '#d9a09a' }}
+              >
+                {rebuildError || project?.errorMessage || '詳細不明のエラーが発生しました'}
+              </div>
+              <div className="text-[10px] mt-2" style={{ color: '#a09080' }}>
+                各写真の編集ボタンから「AI判断理由」も確認できます。
+              </div>
+            </div>
+            <button
+              onClick={() => setRebuildError(null)}
+              className="p-1.5 shrink-0"
+              style={{ color: '#a09080' }}
+              aria-label="閉じる"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {selectedIds.size > 0 && (
         <div
           className="sticky top-[120px] z-20 backdrop-blur-md"
@@ -821,6 +872,18 @@ export default function ReviewPage() {
           currentId={lightboxId}
           onChange={setLightboxId}
           onClose={() => setLightboxId(null)}
+        />
+      )}
+
+      {rebuildApproval && (
+        <CostApprovalDialog
+          open={rebuildApproval.open}
+          title={`サムネイルを再生成しますか？（${photos.length}枚）`}
+          description="Google Drive から画像を再ダウンロードして Vercel Blob に保存し直します。AI分析は再実行されません。"
+          estimate={rebuildApproval.estimate}
+          approveLabel="承認して再生成開始"
+          onApprove={runRebuildThumbnails}
+          onCancel={() => setRebuildApproval(null)}
         />
       )}
 

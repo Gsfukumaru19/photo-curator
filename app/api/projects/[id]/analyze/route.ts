@@ -154,11 +154,22 @@ export async function POST(
         send({ status: 'completed', done: targetPhotos.length, total: targetPhotos.length });
       } catch (e: any) {
         console.error('Analysis failed:', e);
+        // できるだけ多くの情報をメッセージに含める（モデル名/権限/レート制限の特定に必要）
+        const baseMsg = e?.message || String(e);
+        const status = e?.status || e?.response?.status;
+        const code = e?.code || e?.error?.type;
+        const detail = [
+          baseMsg,
+          status ? `status=${status}` : null,
+          code ? `code=${code}` : null,
+        ]
+          .filter(Boolean)
+          .join(' | ');
         await db
           .update(projects)
-          .set({ status: 'error', errorMessage: e?.message || String(e) })
+          .set({ status: 'error', errorMessage: detail })
           .where(eq(projects.id, project.id));
-        send({ status: 'error', error: e?.message || String(e) });
+        send({ status: 'error', error: detail });
       } finally {
         controller.close();
       }

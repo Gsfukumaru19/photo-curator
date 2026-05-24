@@ -2,8 +2,14 @@
 
 import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronLeft, FolderOpen, Sparkles, ImagePlus, X, Wand2 } from 'lucide-react';
+import { ChevronLeft, FolderOpen, Sparkles, ImagePlus, X, Wand2, AlertCircle } from 'lucide-react';
 import { Header } from '@/components/header';
+import { CostApprovalDialog } from '@/components/cost-approval-dialog';
+import {
+  estimateAnalyzeCost,
+  estimateMenuExtractCost,
+  type CostEstimate,
+} from '@/lib/utils/cost';
 
 export default function NewProjectPage() {
   const router = useRouter();
@@ -27,6 +33,21 @@ export default function NewProjectPage() {
     total: number;
     status: string;
   } | null>(null);
+  const [analyzeError, setAnalyzeError] = useState<{
+    message: string;
+    projectId?: string;
+  } | null>(null);
+
+  // コスト承認ダイアログ：分析開始用 / メニュー抽出用 を分けて持つ
+  const [analyzeApproval, setAnalyzeApproval] = useState<{
+    open: boolean;
+    estimate: CostEstimate;
+    photoCount: number;
+  } | null>(null);
+  const [menuApproval, setMenuApproval] = useState<{
+    open: boolean;
+    estimate: CostEstimate;
+  } | null>(null);
 
   function addMenuFiles(files: FileList | null) {
     if (!files) return;
@@ -39,8 +60,15 @@ export default function NewProjectPage() {
     setMenuImages((prev) => prev.filter((_, i) => i !== idx));
   }
 
-  async function handleExtractMenu() {
+  function handleExtractMenu() {
     if (menuImages.length === 0) return;
+    setMenuExtractError(null);
+    const estimate = estimateMenuExtractCost(menuImages.length);
+    setMenuApproval({ open: true, estimate });
+  }
+
+  async function runExtractMenu() {
+    setMenuApproval(null);
     setMenuExtracting(true);
     setMenuExtractError(null);
     try {
@@ -92,10 +120,25 @@ export default function NewProjectPage() {
     }
   }
 
-  async function handleStart() {
-    if (!storeName || !folderUrl) return;
+  function handleStart() {
+    if (!storeName || !folderUrl || !checkInfo) return;
+    setErrorMsg(null);
+    setAnalyzeError(null);
+    // まずコスト承認を仰ぐ
+    const estimate = estimateAnalyzeCost(checkInfo.imageCount);
+    setAnalyzeApproval({
+      open: true,
+      estimate,
+      photoCount: checkInfo.imageCount,
+    });
+  }
+
+  async function runStartApproved() {
+    setAnalyzeApproval(null);
     setIsCreating(true);
     setErrorMsg(null);
+    setAnalyzeError(null);
+    let projectId: string | undefined;
     try {
       // 1. 案件作成
       const createRes = await fetch('/api/projects', {
@@ -107,17 +150,20 @@ export default function NewProjectPage() {
       if (!createRes.ok) {
         throw new Error(createData.error || '案件作成に失敗しました');
       }
-      const projectId = createData.projectId;
+      projectId = createData.projectId;
 
       // 2. AI分析を SSE で実行
       setAnalyzeProgress({ done: 0, total: createData.photoCount, status: 'started' });
-      await runAnalyze(projectId);
+      await runAnalyze(projectId!);
 
       // 3. レビュー画面へ
       router.push(`/projects/${projectId}`);
     } catch (e: any) {
-      setErrorMsg(e?.message || 'エラーが発生しました');
+      const message = e?.message || 'エラーが発生しました';
+      // 案件作成済みならエラー詳細画面に遷移する選択肢を出す
+      setAnalyzeError({ message, projectId });
       setIsCreating(false);
+      setAnalyzeProgress(null);
     }
   }
 
@@ -449,6 +495,101 @@ export default function NewProjectPage() {
               </div>
             </div>
           </div>
+        )}
+
+        {analyzeError && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center px-4"
+            style={{ background: 'rgba(26, 22, 17, 0.92)' }}
+            onClick={() => setAnalyzeError(null)}
+          >
+            <div
+              className="max-w-lg w-full"
+              style={{ background: '#221d17', border: '1px solid #d97757' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="p-6 flex items-start gap-3"
+                style={{ borderBottom: '1px solid #3a302a' }}
+              >
+                <AlertCircle className="w-5 h-5 mt-0.5 shrink-0" style={{ color: '#d97757' }} />
+                <div className="flex-1 min-w-0">
+                  <div
+                    className="text-xs tracking-[0.3em] uppercase mb-1"
+                    style={{ color: '#d97757' }}
+                  >
+                    AI 分析エラー
+                  </div>
+                  <div className="text-sm" style={{ color: '#f5f0e8' }}>
+                    分析処理が完了しませんでした
+                  </div>
+                </div>
+              </div>
+              <div className="p-6 space-y-4">
+                <div
+                  className="text-xs font-mono whitespace-pre-wrap p-3 leading-relaxed"
+                  style={{
+                    background: '#1a1611',
+                    color: '#d9a09a',
+                    border: '1px solid #3a302a',
+                    maxHeight: '200px',
+                    overflowY: 'auto',
+                  }}
+                >
+                  {analyzeError.message}
+                </div>
+                <div className="text-[10px] leading-relaxed" style={{ color: '#a09080' }}>
+                  ヒント: モデル名・APIキー・Driveアクセス権限のいずれかに問題がある可能性があります。
+                  個別写真の「AI判断理由」欄にも詳細が出ていることがあります。
+                </div>
+              </div>
+              <div
+                className="p-6 flex items-center justify-end gap-3"
+                style={{ borderTop: '1px solid #3a302a' }}
+              >
+                {analyzeError.projectId && (
+                  <button
+                    onClick={() => router.push(`/projects/${analyzeError.projectId}`)}
+                    className="px-4 py-2 text-xs tracking-[0.15em] uppercase"
+                    style={{ background: '#3a302a', color: '#a09080' }}
+                  >
+                    レビュー画面で確認
+                  </button>
+                )}
+                <button
+                  onClick={() => setAnalyzeError(null)}
+                  className="px-6 py-2 text-xs tracking-[0.15em] uppercase"
+                  style={{ background: '#d97757', color: '#1a1611' }}
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {analyzeApproval && (
+          <CostApprovalDialog
+            open={analyzeApproval.open}
+            title={`AI分析を開始しますか？（${analyzeApproval.photoCount}枚）`}
+            description="Claude Vision API で各写真をカテゴリ判定し、料理写真には料理名を推測します。実行すると下記の費用がAnthropic / Vercel に対して発生します。"
+            estimate={analyzeApproval.estimate}
+            approveLabel="承認して分析開始"
+            onApprove={runStartApproved}
+            onCancel={() => setAnalyzeApproval(null)}
+          />
+        )}
+
+        {menuApproval && (
+          <CostApprovalDialog
+            open={menuApproval.open}
+            title={`メニュー画像から名前を抽出しますか？（${menuImages.length}枚）`}
+            description="Claude Vision API でメニュー画像からメニュー名と説明を抽出します。"
+            estimate={menuApproval.estimate}
+            approveLabel="承認して抽出開始"
+            onApprove={runExtractMenu}
+            onCancel={() => setMenuApproval(null)}
+          />
         )}
       </div>
     </div>

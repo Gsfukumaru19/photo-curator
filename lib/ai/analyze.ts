@@ -126,7 +126,13 @@ export async function analyzeImagesInParallel<T, R = AnalysisResult>(
       try {
         results[i] = await fn(items[i], i);
       } catch (e: any) {
-        results[i] = { error: e?.message || String(e) };
+        const msg = e?.message || String(e);
+        const status = e?.status || e?.response?.status;
+        const type = e?.error?.type || e?.code;
+        const detail = [msg, status && `status=${status}`, type && `type=${type}`]
+          .filter(Boolean)
+          .join(' | ');
+        results[i] = { error: detail };
       }
       doneCount++;
       if (onProgress) onProgress(doneCount, items.length);

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Sparkles, Download, Clock } from 'lucide-react';
+import { Sparkles, Download, Clock, AlertCircle } from 'lucide-react';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { projects, photos } from '@/lib/db/schema';
@@ -24,6 +24,7 @@ export default async function ProjectsPage() {
       storeName: projects.storeName,
       driveFolderName: projects.driveFolderName,
       status: projects.status,
+      errorMessage: projects.errorMessage,
       createdAt: projects.createdAt,
       completedAt: projects.completedAt,
       photoCount: sql<number>`(select count(*) from ${photos} where ${photos.projectId} = ${projects.id})::int`,
@@ -80,9 +81,13 @@ export default async function ProjectsPage() {
               return (
                 <div
                   key={proj.id}
-                  className="flex items-stretch transition-all"
-                  style={{ background: '#221d17', border: '1px solid #3a302a' }}
+                  className="transition-all"
+                  style={{
+                    background: '#221d17',
+                    border: `1px solid ${proj.status === 'error' ? '#d97757' : '#3a302a'}`,
+                  }}
                 >
+                  <div className="flex items-stretch">
                   <Link
                     href={targetPath}
                     className="flex-1 block p-5 transition-opacity hover:opacity-90"
@@ -140,6 +145,24 @@ export default async function ProjectsPage() {
                       storeName={proj.storeName}
                     />
                   </div>
+                  </div>
+                  {proj.status === 'error' && proj.errorMessage && (
+                    <div
+                      className="px-5 py-3 flex items-start gap-2 text-xs"
+                      style={{ borderTop: '1px solid #3a302a', background: '#2a1a1a' }}
+                    >
+                      <AlertCircle
+                        className="w-3.5 h-3.5 mt-0.5 shrink-0"
+                        style={{ color: '#d97757' }}
+                      />
+                      <div
+                        className="font-mono whitespace-pre-wrap leading-relaxed"
+                        style={{ color: '#d9a09a' }}
+                      >
+                        {proj.errorMessage}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
