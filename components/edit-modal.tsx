@@ -144,6 +144,34 @@ export function EditModal({
               </div>
             )}
           </div>
+
+          {photo.aiReasoning && (
+            <div>
+              <label
+                className="text-xs tracking-[0.2em] uppercase mb-2 block"
+                style={{ color: '#a09080' }}
+              >
+                AI判断理由
+                {photo.aiReasoning.startsWith('[error]') && (
+                  <span className="ml-2 normal-case" style={{ color: '#d97757' }}>
+                    （エラー）
+                  </span>
+                )}
+              </label>
+              <div
+                className="text-xs leading-relaxed whitespace-pre-wrap p-3"
+                style={{
+                  color: photo.aiReasoning.startsWith('[error]') ? '#d97757' : '#a09080',
+                  background: '#1a1611',
+                  border: '1px solid #3a302a',
+                  maxHeight: '120px',
+                  overflowY: 'auto',
+                }}
+              >
+                {photo.aiReasoning}
+              </div>
+            </div>
+          )}
         </div>
 
         <div

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { ArrowRight, X, CheckCircle2, XCircle, Share2, Inbox, Pencil, RefreshCw } from 'lucide-react';
 import {
@@ -42,6 +42,16 @@ export default function ReviewPage() {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+    additive: boolean;
+    initial: Set<string>;
+  } | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const [rebuildProgress, setRebuildProgress] = useState<{
     done: number;
     total: number;
@@ -336,14 +346,43 @@ export default function ReviewPage() {
     [photos, projectId]
   );
 
-  const toggleSelect = useCallback((id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  // 画面表示順（グループ→グループ内ファイル名昇順）にフラット化したID列。
+  // Shift+クリックの範囲選択はこの順序で判定する。
+  const displayOrderIdsRef = useRef<string[]>([]);
+
+  const toggleSelect = useCallback(
+    (
+      id: string,
+      modifiers?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }
+    ) => {
+      const shift = !!modifiers?.shiftKey;
+      const last = lastSelectedIdRef.current;
+      if (shift && last && last !== id) {
+        const order = displayOrderIdsRef.current;
+        const a = order.indexOf(last);
+        const b = order.indexOf(id);
+        if (a !== -1 && b !== -1) {
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          const range = order.slice(lo, hi + 1);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            range.forEach((rid) => next.add(rid));
+            return next;
+          });
+          lastSelectedIdRef.current = id;
+          return;
+        }
+      }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      lastSelectedIdRef.current = id;
+    },
+    []
+  );
 
   // ショートカット
   useEffect(() => {
@@ -401,6 +440,81 @@ export default function ReviewPage() {
       return a.tag.localeCompare(b.tag);
     });
   }, [filteredPhotos]);
+
+  // 表示順フラットID列を更新（PhotoGroup と同じ並び順）
+  useEffect(() => {
+    const ids: string[] = [];
+    groupedPhotos.forEach((g) => {
+      [...g.photos]
+        .sort((a, b) =>
+          a.originalName.localeCompare(b.originalName, 'ja', { numeric: true })
+        )
+        .forEach((p) => ids.push(p.id));
+    });
+    displayOrderIdsRef.current = ids;
+  }, [groupedPhotos]);
+
+  // 矩形ドラッグ選択：window レベルで move/up を捕捉する
+  useEffect(() => {
+    if (!marquee) return;
+    const onMove = (ev: MouseEvent) => {
+      setMarquee((m) =>
+        m ? { ...m, currentX: ev.clientX, currentY: ev.clientY } : m
+      );
+      // ライブプレビュー：現在の矩形と交差する PhotoCard を選択に反映
+      const left = Math.min(marquee.startX, ev.clientX);
+      const right = Math.max(marquee.startX, ev.clientX);
+      const top = Math.min(marquee.startY, ev.clientY);
+      const bottom = Math.max(marquee.startY, ev.clientY);
+      const cards = document.querySelectorAll<HTMLElement>('[data-photocard-id]');
+      const hit = new Set<string>();
+      cards.forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.right < left || r.left > right || r.bottom < top || r.top > bottom)) {
+          const id = el.dataset.photocardId;
+          if (id) hit.add(id);
+        }
+      });
+      setSelectedIds(() => {
+        const base = marquee.additive ? new Set(marquee.initial) : new Set<string>();
+        hit.forEach((id) => base.add(id));
+        return base;
+      });
+    };
+    const onUp = () => {
+      setMarquee(null);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [marquee]);
+
+  const handleGridMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const tgt = e.target as HTMLElement;
+      // PhotoCard 内（カード本体の上）でのドラッグは通常操作に任せる。
+      // ただし Shift/⌘/Ctrl 押下時は矩形選択を強制発動。
+      const onCard = tgt.closest('[data-photocard-id]');
+      const onInteractive = tgt.closest('button, input, a, textarea, select');
+      const forceMarquee = e.shiftKey || e.metaKey || e.ctrlKey;
+      if (onInteractive) return;
+      if (onCard && !forceMarquee) return;
+      e.preventDefault();
+      setMarquee({
+        startX: e.clientX,
+        startY: e.clientY,
+        currentX: e.clientX,
+        currentY: e.clientY,
+        additive: forceMarquee,
+        initial: new Set(selectedIds),
+      });
+    },
+    [selectedIds]
+  );
 
   // タグ補完用：カテゴリごとの既出タグ
   const tagsByCategory = useMemo(() => {
@@ -602,7 +716,12 @@ export default function ReviewPage() {
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto px-8 py-8 space-y-12">
+      <div
+        ref={gridRef}
+        onMouseDown={handleGridMouseDown}
+        className="max-w-7xl mx-auto px-8 py-8 space-y-12 select-none"
+        style={{ userSelect: marquee ? 'none' : undefined }}
+      >
         {groupedPhotos.length === 0 && (
           <div className="text-center py-20" style={{ color: '#7a6f5f' }}>
             該当する写真がありません
@@ -702,6 +821,20 @@ export default function ReviewPage() {
           currentId={lightboxId}
           onChange={setLightboxId}
           onClose={() => setLightboxId(null)}
+        />
+      )}
+
+      {marquee && (
+        <div
+          className="fixed pointer-events-none z-40"
+          style={{
+            left: Math.min(marquee.startX, marquee.currentX),
+            top: Math.min(marquee.startY, marquee.currentY),
+            width: Math.abs(marquee.currentX - marquee.startX),
+            height: Math.abs(marquee.currentY - marquee.startY),
+            background: 'rgba(217, 119, 87, 0.15)',
+            border: '1px solid #d97757',
+          }}
         />
       )}
 

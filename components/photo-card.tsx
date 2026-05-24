@@ -18,7 +18,7 @@ export function PhotoCard({
 }: {
   photo: Photo;
   isSelected: boolean;
-  onToggleSelect: () => void;
+  onToggleSelect: (e?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }) => void;
   onDecide: (d: 'adopt' | 'reject') => void;
   onEdit: () => void;
   pendingSuggestionCount?: number;
@@ -37,6 +37,7 @@ export function PhotoCard({
   return (
     <div
       ref={setNodeRef}
+      data-photocard-id={photo.id}
       className="relative group transition-all"
       style={{
         background: '#221d17',
@@ -126,12 +127,20 @@ export function PhotoCard({
         </button>
 
         <button
-          onClick={onToggleSelect}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect({
+              shiftKey: e.shiftKey,
+              metaKey: e.metaKey,
+              ctrlKey: e.ctrlKey,
+            });
+          }}
           className="absolute bottom-2 right-2 w-6 h-6 flex items-center justify-center transition-all"
           style={{
             background: isSelected ? '#d97757' : 'rgba(26, 22, 17, 0.7)',
             border: `1.5px solid ${isSelected ? '#d97757' : '#a09080'}`,
           }}
+          title="Shift+クリックで範囲選択 / グリッドの空白をドラッグで矩形選択"
         >
           {isSelected && <Check className="w-3.5 h-3.5" style={{ color: '#1a1611' }} />}
         </button>

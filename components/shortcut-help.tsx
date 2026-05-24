@@ -8,6 +8,9 @@ export function ShortcutHelp({ onClose }: { onClose: () => void }) {
     { key: 'R', desc: '選択中の写真を見送り' },
     { key: 'Esc', desc: '選択を解除' },
     { key: '?', desc: 'このヘルプを表示' },
+    { key: 'Shift + クリック', desc: 'チェックボックス間の写真を一括選択' },
+    { key: 'ドラッグ', desc: 'グリッドの空白から矩形を描いて一括選択' },
+    { key: 'Shift + ドラッグ', desc: '現在の選択に追加（カード上からでもOK）' },
   ];
   return (
     <div

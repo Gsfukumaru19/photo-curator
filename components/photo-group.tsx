@@ -27,7 +27,7 @@ export function PhotoGroup({
 }: {
   group: PhotoGroupData;
   selectedIds: Set<string>;
-  onToggleSelect: (id: string) => void;
+  onToggleSelect: (id: string, modifiers?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }) => void;
   onDecide: (id: string, d: 'adopt' | 'reject') => void;
   onBulkGroup: (categoryId: string, tag: string, decision: 'adopt' | 'reject') => void;
   onBulkRename: (
@@ -212,7 +212,7 @@ export function PhotoGroup({
               key={photo.id}
               photo={photo}
               isSelected={selectedIds.has(photo.id)}
-              onToggleSelect={() => onToggleSelect(photo.id)}
+              onToggleSelect={(mods) => onToggleSelect(photo.id, mods)}
               onDecide={(d) => onDecide(photo.id, d)}
               onEdit={() => onEdit(photo.id)}
               pendingSuggestionCount={pendingByPhoto?.get(photo.id) ?? 0}
